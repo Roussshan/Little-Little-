@@ -7,14 +7,13 @@ import {
   Shield,
   ChevronRight,
   Plus,
-  Mic,
   Send,
   Copy,
   Check,
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { askGeneralCoach } from "../services/api";
+import { streamAskCoach } from "../services/api";
 import MarkdownMessage from "./MarkdownMessage";
 
 const LLILogoMark = ({ logoSrc, className = "w-9 h-7" }) => {
@@ -107,12 +106,42 @@ const SUGGESTION_GROUPS = [
   },
 ];
 
+function buildContext(contextDrink, selectedDrinks) {
+  if (contextDrink) {
+    return {
+      activeDrink: {
+        id: contextDrink.id,
+        name: contextDrink.name,
+        abv: contextDrink.abv,
+        ratio: contextDrink.ratio,
+        type: contextDrink.type,
+        subtitle: contextDrink.subtitle,
+      },
+      selectedDrinks: selectedDrinks.map((d) => ({
+        id: d.id,
+        name: d.name,
+        abv: d.abv,
+      })),
+    };
+  }
+  if (selectedDrinks.length) {
+    return {
+      selectedDrinks: selectedDrinks.map((d) => ({
+        id: d.id,
+        name: d.name,
+        abv: d.abv,
+      })),
+    };
+  }
+  return null;
+}
+
 export default function AskLLI({
   logoSrc = "",
   contextDrink = null,
   selectedDrinks = [],
   onBack = () => {},
-  onSendMessage, // Optional override: (text, history) => Promise<{ text, flag, style } | string>
+  onSendMessage,
 }) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState([]);
@@ -120,93 +149,77 @@ export default function AskLLI({
   const [copiedId, setCopiedId] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const messagesEndRef = useRef(null);
+  const abortRef = useRef(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isTyping]);
 
-  const generateReply = async (promptText, currentHistory) => {
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
+
+  const streamReplyToMessage = async (assistantId, promptText, history) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
       if (typeof onSendMessage === "function") {
-        const custom = await onSendMessage(promptText, currentHistory);
-        if (typeof custom === "string") {
-          return { text: custom, flag: "ok", style: null };
-        }
-        return custom;
+        const custom = await onSendMessage(promptText, history);
+        const normalized =
+          typeof custom === "string"
+            ? { text: custom, flag: "ok", style: null }
+            : custom;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, ...normalized } : m)),
+        );
+        return;
       }
-      return await askGeneralCoach(promptText, {
-        contextDrink,
-        selectedDrinks,
-      });
-    } catch {
-      return {
-        text: "I couldn't reach LLI right now. Please try again in a moment.",
-        flag: "error",
-        style: null,
-      };
-    }
-  };
 
-  const handleSend = async (textOverride) => {
-    const query = (textOverride ?? input).trim();
-    if (!query || isTyping) return;
-
-    const userMsg = {
-      id: `${Date.now()}-u`,
-      role: "user",
-      text: query,
-      time: new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-    };
-
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    if (!textOverride) setInput("");
-    setIsTyping(true);
-
-    try {
-      const reply = await generateReply(query, nextHistory);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `${Date.now()}-a`,
-          role: "assistant",
-          text: reply.text,
-          flag: reply.flag || "ok",
-          style: reply.style || null,
-          time: new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
+      const result = await streamAskCoach({
+        prompt: promptText,
+        mode: contextDrink ? "drink" : "general",
+        context: buildContext(contextDrink, selectedDrinks),
+        signal: controller.signal,
+        onMeta: ({ flag, style }) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, flag, style } : m)),
+          );
         },
-      ]);
-    } finally {
-      setIsTyping(false);
-    }
-  };
+        onDelta: (_chunk, fullText) => {
+          setIsTyping(false);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, text: fullText } : m,
+            ),
+          );
+        },
+      });
 
-  const handleRegenerate = async (assistantIndex) => {
-    const priorUser = [...messages.slice(0, assistantIndex)]
-      .reverse()
-      .find((m) => m.role === "user");
-    if (!priorUser || isTyping) return;
-
-    setIsTyping(true);
-    try {
-      const reply = await generateReply(
-        priorUser.text,
-        messages.slice(0, assistantIndex),
-      );
+      if (!result.ok) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  text: result.text,
+                  flag: result.flag,
+                  style: result.style,
+                }
+              : m,
+          ),
+        );
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
       setMessages((prev) =>
-        prev.map((m, i) =>
-          i === assistantIndex
+        prev.map((m) =>
+          m.id === assistantId
             ? {
                 ...m,
-                text: reply.text,
-                flag: reply.flag || "ok",
-                style: reply.style || null,
+                text: "I couldn't reach LLI right now. Please try again in a moment.",
+                flag: "error",
               }
             : m,
         ),
@@ -214,6 +227,56 @@ export default function AskLLI({
     } finally {
       setIsTyping(false);
     }
+  };
+
+  const handleSend = async (textOverride) => {
+    const query = (textOverride ?? input).trim();
+    if (!query || isTyping) return;
+
+    const now = Date.now();
+    const time = new Date().toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    const userMsg = { id: `${now}-u`, role: "user", text: query, time };
+    const assistantId = `${now}-a`;
+    const assistantPlaceholder = {
+      id: assistantId,
+      role: "assistant",
+      text: "",
+      flag: "ok",
+      style: null,
+      time,
+    };
+
+    const nextHistory = [...messages, userMsg];
+    setMessages([...nextHistory, assistantPlaceholder]);
+    if (!textOverride) setInput("");
+    setIsTyping(true);
+
+    await streamReplyToMessage(assistantId, query, nextHistory);
+  };
+
+  const handleRegenerate = async (assistantIndex) => {
+    const priorUser = [...messages.slice(0, assistantIndex)]
+      .reverse()
+      .find((m) => m.role === "user");
+    const targetMsg = messages[assistantIndex];
+    if (!priorUser || !targetMsg || isTyping) return;
+
+    setMessages((prev) =>
+      prev.map((m, i) =>
+        i === assistantIndex ? { ...m, text: "", flag: "ok", style: null } : m,
+      ),
+    );
+    setIsTyping(true);
+
+    await streamReplyToMessage(
+      targetMsg.id,
+      priorUser.text,
+      messages.slice(0, assistantIndex),
+    );
   };
 
   const handleCopy = async (id, text) => {
@@ -227,7 +290,9 @@ export default function AskLLI({
   };
 
   const handleClear = () => {
+    abortRef.current?.abort();
     setMessages([]);
+    setIsTyping(false);
     setMenuOpen(false);
   };
 
@@ -363,47 +428,49 @@ export default function AskLLI({
                     </div>
                   </div>
                 ) : (
-                  <div key={msg.id} className="flex items-start gap-2.5">
-                    <div className="w-8 h-8 rounded-full bg-white border border-[#E7CECE] flex items-center justify-center shrink-0 mt-0.5">
-                      <Sparkles className="w-4 h-4 text-[#6B1D2A]" />
-                    </div>
-                    <div
-                      className={`max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tl-sm border px-4 py-3 text-sm shadow-sm ${
-                        msg.style?.bubble ||
-                        "bg-white border-[#EEDADA] text-[#2A1B1E]"
-                      }`}
-                    >
-                      <MarkdownMessage content={msg.text} />
-                      <div className="flex items-center justify-between mt-2 pt-2 border-t border-black/10 text-[11px] opacity-80">
-                        <span>
-                          {msg.style?.badge ||
-                            "Ask LLI · Educational reference"}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(msg.id, msg.text)}
-                            className="hover:text-[#6B1D2A] flex items-center gap-1"
-                            aria-label="Copy response"
-                          >
-                            {copiedId === msg.id ? (
-                              <Check className="w-3.5 h-3.5 text-[#1E6B3A]" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRegenerate(idx)}
-                            className="hover:text-[#6B1D2A]"
-                            aria-label="Regenerate response"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          </button>
+                  msg.text && (
+                    <div key={msg.id} className="flex items-start gap-2.5">
+                      <div className="w-8 h-8 rounded-full bg-white border border-[#E7CECE] flex items-center justify-center shrink-0 mt-0.5">
+                        <Sparkles className="w-4 h-4 text-[#6B1D2A]" />
+                      </div>
+                      <div
+                        className={`max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tl-sm border px-4 py-3 text-sm shadow-sm ${
+                          msg.style?.bubble ||
+                          "bg-white border-[#EEDADA] text-[#2A1B1E]"
+                        }`}
+                      >
+                        <MarkdownMessage content={msg.text} />
+                        <div className="flex items-center justify-between mt-2 pt-2 border-t border-black/10 text-[11px] opacity-80">
+                          <span>
+                            {msg.style?.badge ||
+                              "Ask LLI · Educational reference"}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(msg.id, msg.text)}
+                              className="hover:text-[#6B1D2A] flex items-center gap-1"
+                              aria-label="Copy response"
+                            >
+                              {copiedId === msg.id ? (
+                                <Check className="w-3.5 h-3.5 text-[#1E6B3A]" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRegenerate(idx)}
+                              className="hover:text-[#6B1D2A]"
+                              aria-label="Regenerate response"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  )
                 ),
               )}
 

@@ -3,6 +3,10 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 from ai import ask_lli
 
+from flask import Response, stream_with_context
+from ai import ask_lli, stream_lli
+
+
 app = Flask(__name__)
 CORS(app, resources={r"/api/*": {"origins": "*"}})
 
@@ -34,3 +38,23 @@ def get_response():
         "flag": result.get("flag", "ok"),
         "mode": result.get("mode", mode),
     })
+
+@app.route("/api/ask/stream", methods=["POST"])
+def stream_response():
+    payload = request.get_json(silent=True) or {}
+    prompt = (payload.get("prompt") or "").strip()
+    mode = payload.get("mode") or "general"
+    context = payload.get("context")
+
+    if not prompt:
+        return jsonify({"error": "Prompt is required"}), 400
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no", 
+    }
+    return Response(
+        stream_with_context(stream_lli(prompt, mode=mode, context=context)),
+        mimetype="text/event-stream",
+        headers=headers,
+    )

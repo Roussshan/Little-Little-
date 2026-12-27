@@ -101,7 +101,62 @@ def check_guardrails(prompt: str) -> dict | None:
             }
 
     return None
+import json
 
+
+def stream_lli(prompt: str, mode: str = "general", context: dict | None = None):
+    clean_prompt = (prompt or "").strip()[:1000]
+    if not clean_prompt:
+        yield f"data: {json.dumps({'type': 'error', 'error': 'Prompt is required'})}\n\n"
+        return
+
+    guardrail_hit = check_guardrails(clean_prompt)
+    if guardrail_hit:
+        yield f"data: {json.dumps({'type': 'meta', 'flag': guardrail_hit['flag'], 'mode': mode})}\n\n"
+        yield f"data: {json.dumps({'type': 'delta', 'text': guardrail_hit['answer']})}\n\n"
+        yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        return
+
+    mode_key = "drink" if mode == "drink" and context else "general"
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": MODE_INSTRUCTIONS[mode_key]},
+    ]
+    if mode_key == "drink":
+        messages.append({"role": "system", "content": f"Drink context: {context}"})
+    messages.append({"role": "user", "content": clean_prompt})
+
+    yield f"data: {json.dumps({'type': 'meta', 'flag': 'ok', 'mode': mode_key})}\n\n"
+
+    sent_any = False
+    try:
+        stream = client.chat.completions.create(
+            model="~recursive/flint-latest:free",
+            messages=messages,
+            max_tokens=1000,
+            temperature=0.4,
+            timeout=30.0,
+            stream=True,
+            extra_body={"reasoning": {"enabled": False}},
+        )
+        for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            text = getattr(delta, "content", None) if delta else None
+            if text:
+                sent_any = True
+                yield f"data: {json.dumps({'type': 'delta', 'text': text})}\n\n"
+
+        if not sent_any:
+            yield f"data: {json.dumps({'type': 'error', 'error': 'Empty response from model'})}\n\n"
+            return
+
+        yield f"data: {json.dumps({'type': 'done'})}\n\n"
+    except Exception as e:
+        yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
+        
 
 def ask_lli(prompt: str, mode: str = "general", context: dict | None = None) -> dict:
     clean_prompt = (prompt or "").strip()[:1000]

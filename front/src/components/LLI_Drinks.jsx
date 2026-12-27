@@ -5,14 +5,13 @@ import {
   Sparkles,
   ArrowRight,
   Plus,
-  Mic,
   Send,
   Copy,
   Check,
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { askDrinkCoach } from "../services/api";
+import { streamAskCoach } from "../services/api";
 import MarkdownMessage from "./MarkdownMessage";
 
 const DEFAULT_DRINK = {
@@ -33,8 +32,7 @@ export default function DrinkAskLLI({
   onBack = () => {},
   onViewDetails = () => {},
   onSendMessage,
-})
-{
+}) {
   const suggestions = drink.defaultQuestions?.length
     ? drink.defaultQuestions
     : DEFAULT_DRINK.defaultQuestions;
@@ -45,28 +43,100 @@ export default function DrinkAskLLI({
   const [copiedId, setCopiedId] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const listRef = useRef(null);
+  const abortRef = useRef(null);
 
   useEffect(() => {
     const el = listRef.current;
     el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages, isTyping]);
 
-  const generateReply = async (text, history) => {
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
+
+  const streamReplyToMessage = async (assistantId, text, history) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
       if (onSendMessage) {
         const custom = await onSendMessage(text, drink, history);
-        if (typeof custom === "string") {
-          return { text: custom, flag: "ok", style: null };
-        }
-        return custom;
+        const normalized =
+          typeof custom === "string"
+            ? { text: custom, flag: "ok", style: null }
+            : custom;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, ...normalized } : m)),
+        );
+        return;
       }
-      return await askDrinkCoach(text, drink, { selectedDrinks });
-    } catch {
-      return {
-        text: "I couldn't get an answer. Tap the retry icon to try again.",
-        flag: "error",
-        style: null,
-      };
+
+      const result = await streamAskCoach({
+        prompt: text,
+        mode: drink ? "drink" : "general",
+        context: drink
+          ? {
+              activeDrink: {
+                id: drink.id,
+                name: drink.name,
+                abv: drink.abv,
+                ratio: drink.ratio,
+                type: drink.type,
+                subtitle: drink.subtitle,
+              },
+              selectedDrinks: selectedDrinks.map((d) => ({
+                id: d.id,
+                name: d.name,
+                abv: d.abv,
+              })),
+            }
+          : null,
+        signal: controller.signal,
+        onMeta: ({ flag, style }) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, flag, style } : m)),
+          );
+        },
+        onDelta: (_chunk, fullText) => {
+          setIsTyping(false);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, text: fullText } : m,
+            ),
+          );
+        },
+      });
+
+      if (!result.ok) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  text: result.text,
+                  flag: result.flag,
+                  style: result.style,
+                }
+              : m,
+          ),
+        );
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                text: "I couldn't get an answer. Tap the retry icon to try again.",
+                flag: "error",
+              }
+            : m,
+        ),
+      );
+    } finally {
+      setIsTyping(false);
     }
   };
 
@@ -74,30 +144,31 @@ export default function DrinkAskLLI({
     const query = (textOverride ?? input).trim();
     if (!query || isTyping) return;
 
+    const now = Date.now();
     const time = new Date().toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
     });
+
     const history = [
       ...messages,
-      { id: `${Date.now()}-u`, role: "user", text: query, time },
+      { id: `${now}-u`, role: "user", text: query, time },
     ];
-    setMessages(history);
+    const assistantId = `${now}-a`;
+    setMessages([
+      ...history,
+      {
+        id: assistantId,
+        role: "assistant",
+        text: "",
+        flag: "ok",
+        style: null,
+      },
+    ]);
     if (!textOverride) setInput("");
     setIsTyping(true);
 
-    const reply = await generateReply(query, history);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `${Date.now()}-a`,
-        role: "assistant",
-        text: reply.text,
-        flag: reply.flag || "ok",
-        style: reply.style || null,
-      },
-    ]);
-    setIsTyping(false);
+    await streamReplyToMessage(assistantId, query, history);
   };
 
   const handleRegenerate = async (index) => {
@@ -105,22 +176,21 @@ export default function DrinkAskLLI({
       .slice(0, index)
       .reverse()
       .find((m) => m.role === "user");
-    if (!prior || isTyping) return;
-    setIsTyping(true);
-    const reply = await generateReply(prior.text, messages.slice(0, index));
+    const targetMsg = messages[index];
+    if (!prior || !targetMsg || isTyping) return;
+
     setMessages((prev) =>
       prev.map((m, i) =>
-        i === index
-          ? {
-              ...m,
-              text: reply.text,
-              flag: reply.flag || "ok",
-              style: reply.style || null,
-            }
-          : m,
+        i === index ? { ...m, text: "", flag: "ok", style: null } : m,
       ),
     );
-    setIsTyping(false);
+    setIsTyping(true);
+
+    await streamReplyToMessage(
+      targetMsg.id,
+      prior.text,
+      messages.slice(0, index),
+    );
   };
 
   const handleCopy = async (id, text) => {
@@ -176,7 +246,9 @@ export default function DrinkAskLLI({
               <button
                 type="button"
                 onClick={() => {
+                  abortRef.current?.abort();
                   setMessages([]);
+                  setIsTyping(false);
                   setMenuOpen(false);
                 }}
                 className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#7A1E2C] flex items-center gap-2"
@@ -237,37 +309,40 @@ export default function DrinkAskLLI({
               </span>
             </div>
           ) : (
-            <div
-              key={msg.id}
-              className={`max-w-[92%] sm:max-w-[82%] rounded-3xl border px-5 py-4 ${
-                msg.style?.bubble || "bg-white border-[#EAE0DD] text-[#261619]"
-              }`}
-            >
-              <MarkdownMessage content={msg.text} />
-              <div className="mt-4 pt-3 border-t border-black/10 flex items-center gap-3 text-xs opacity-80">
-                <button
-                  type="button"
-                  onClick={() => handleCopy(msg.id, msg.text)}
-                  aria-label="Copy response"
-                >
-                  {copiedId === msg.id ? (
-                    <Check className="w-4 h-4 text-[#1E6B3A]" />
-                  ) : (
-                    <Copy className="w-4 h-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleRegenerate(idx)}
-                  aria-label="Regenerate response"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                </button>
-                <span className="ml-auto">
-                  {msg.style?.badge || "Ask LLI · Educational reference"}
-                </span>
+            msg.text && (
+              <div
+                key={msg.id}
+                className={`max-w-[92%] sm:max-w-[82%] rounded-3xl border px-5 py-4 ${
+                  msg.style?.bubble ||
+                  "bg-white border-[#EAE0DD] text-[#261619]"
+                }`}
+              >
+                <MarkdownMessage content={msg.text} />
+                <div className="mt-4 pt-3 border-t border-black/10 flex items-center gap-3 text-xs opacity-80">
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(msg.id, msg.text)}
+                    aria-label="Copy response"
+                  >
+                    {copiedId === msg.id ? (
+                      <Check className="w-4 h-4 text-[#1E6B3A]" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRegenerate(idx)}
+                    aria-label="Regenerate response"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                  <span className="ml-auto">
+                    {msg.style?.badge || "Ask LLI · Educational reference"}
+                  </span>
+                </div>
               </div>
-            </div>
+            )
           ),
         )}
         {isTyping && (
