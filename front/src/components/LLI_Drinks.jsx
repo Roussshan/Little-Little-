@@ -72,10 +72,12 @@ export default function DrinkAskLLI({
         return;
       }
 
+      const isDrink = drink.id !== "general";
+
       const result = await streamAskCoach({
         prompt: text,
-        mode: drink ? "drink" : "general",
-        context: drink
+        mode: isDrink ? "drink" : "general",
+        context: isDrink
           ? {
               activeDrink: {
                 id: drink.id,
@@ -99,7 +101,6 @@ export default function DrinkAskLLI({
           );
         },
         onDelta: (_chunk, fullText) => {
-          setIsTyping(false);
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId ? { ...m, text: fullText } : m,
@@ -345,12 +346,13 @@ export default function DrinkAskLLI({
             )
           ),
         )}
-        {isTyping && (
-          <div className="flex items-center gap-2 text-sm text-[#6B5A5E]">
-            <Sparkles className="w-4 h-4 text-[#6B0F1A] animate-pulse" />
-            LLI is thinking…
-          </div>
-        )}
+        {isTyping &&
+          messages.some((m) => m.role === "assistant" && !m.text) && (
+            <div className="flex items-center gap-2 text-sm text-[#6B5A5E]">
+              <Sparkles className="w-4 h-4 text-[#6B0F1A] animate-pulse" />
+              LLI is thinking…
+            </div>
+          )}
       </main>
 
       <form

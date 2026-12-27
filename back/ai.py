@@ -133,16 +133,17 @@ def stream_lli(prompt: str, mode: str = "general", context: dict | None = None):
         stream = client.chat.completions.create(
             model="~recursive/flint-latest:free",
             messages=messages,
-            max_tokens=1000,
             temperature=0.4,
             timeout=30.0,
             stream=True,
             extra_body={"reasoning": {"enabled": False}},
         )
+        finish_reason = None
         for chunk in stream:
             choices = getattr(chunk, "choices", None) or []
             if not choices:
                 continue
+            finish_reason = choices[0].finish_reason or finish_reason
             delta = getattr(choices[0], "delta", None)
             text = getattr(delta, "content", None) if delta else None
             if text:
@@ -150,6 +151,7 @@ def stream_lli(prompt: str, mode: str = "general", context: dict | None = None):
                 yield f"data: {json.dumps({'type': 'delta', 'text': text})}\n\n"
 
         if not sent_any:
+            print("STREAM_EMPTY:", finish_reason)
             yield f"data: {json.dumps({'type': 'error', 'error': 'Empty response from model'})}\n\n"
             return
 

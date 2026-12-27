@@ -188,7 +188,6 @@ export default function AskLLI({
           );
         },
         onDelta: (_chunk, fullText) => {
-          setIsTyping(false);
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId ? { ...m, text: fullText } : m,
@@ -474,12 +473,13 @@ export default function AskLLI({
                 ),
               )}
 
-              {isTyping && (
-                <div className="flex items-center gap-2 text-xs text-[#6B5A5E] pl-10">
-                  <Sparkles className="w-3.5 h-3.5 text-[#6B1D2A] animate-pulse" />
-                  <span>LLI is thinking…</span>
-                </div>
-              )}
+              {isTyping &&
+                messages.some((m) => m.role === "assistant" && !m.text) && (
+                  <div className="flex items-center gap-2 text-xs text-[#6B5A5E] pl-10">
+                    <Sparkles className="w-3.5 h-3.5 text-[#6B1D2A] animate-pulse" />
+                    <span>LLI is thinking…</span>
+                  </div>
+                )}
               <div ref={messagesEndRef} />
             </div>
           )}
