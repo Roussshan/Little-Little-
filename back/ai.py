@@ -131,7 +131,7 @@ def stream_lli(prompt: str, mode: str = "general", context: dict | None = None):
     sent_any = False
     try:
         stream = client.chat.completions.create(
-            model="liquid/lfm-3-1.7b:free",
+            model="~z-ai/glm-latest:free",
             messages=messages,
             temperature=0.4,
             timeout=30.0,
@@ -182,7 +182,7 @@ def ask_lli(prompt: str, mode: str = "general", context: dict | None = None) -> 
 
     try:
         response = client.chat.completions.create(
-            model="liquid/lfm-3-1.7b:free",
+            model="~z-ai/glm-latest:free",
             messages=messages,
             temperature=0.4,
             timeout=30.0,
